@@ -82,13 +82,3 @@ struct SidebarRequestsView: View {
         }
     }
 }
-#Preview {
-    let service = Service()
-    let requests = [
-        HTTPRequest(name: "Wow", method: .GET, url: URL(string: "https://example.com")!),
-        HTTPRequest(name: "Dude", method: .GET, url: URL(string: "https://example.com")!),
-    ]
-
-    SidebarRequestsView(service:service, folderID: UUID(), requests: requests, sidebarSelection: .constant(nil))
-}
-

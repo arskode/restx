@@ -42,17 +42,3 @@ struct ResponseInfoView: View {
         .lineLimit(1)
     }
 }
-#Preview {
-    let bodyData = Data("{\"ok\":true}".utf8)
-    let response = HTTPResponse(
-        statusCode: 204,
-        headers: [HTTPHeader(key: "Content-Type", value: "application/json")],
-        body: bodyData,
-        responseTime: 87,
-        size: bodyData.count,
-        error: nil
-    )
-    
-    ResponseInfoView(response: response)
-}
-

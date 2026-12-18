@@ -62,22 +62,3 @@ struct RequestHeadersView: View {
         .cornerRadius(8)
     }
 }
-#Preview {
-    let request = HTTPRequest(
-        name: "Get Profile",
-        method: .GET,
-        url: URL(string: "https://api.example.com/profile")!,
-        headers: [
-            HTTPHeader(key: "Accept", value: "application/json"),
-            HTTPHeader(key: "Authorization", value: "Bearer token", isEnabled: false)
-        ]
-    )
-    let service: Service = {
-        let service = Service()
-        service.requestFolders = [RequestFolder(name: "Preview", requests: [request])]
-        return service
-    }()
-    
-    RequestHeadersView(service: service, request: request, folderID: service.requestFolders[0].id)
-}
-

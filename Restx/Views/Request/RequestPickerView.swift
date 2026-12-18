@@ -24,17 +24,3 @@ struct RequestPickerView: View {
         .pickerStyle(.menu)
     }
 }
-#Preview {
-    let requests = [
-        HTTPRequest(name: "Wow", method: .GET, url: URL(string: "https://example.com")!)
-    ]
-    let service: Service = {
-            let service = Service()
-            service.requestFolders = [RequestFolder(name: "Dude", requests: requests)]
-            return service
-        }()
-    
-    RequestPickerView(service: service, folderID: service.requestFolders[0].id, request: requests[0])
-    
-}
-

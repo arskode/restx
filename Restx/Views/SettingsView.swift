@@ -87,9 +87,3 @@ extension View {
         self.modifier(FontPanelModifier(isPresented: isPresented, fontName: fontName, fontSize: fontSize))
     }
 }
-
-#Preview("Font Panel Manager Show") {
-    SettingsView()
-        .environmentObject(Config())
-}
-

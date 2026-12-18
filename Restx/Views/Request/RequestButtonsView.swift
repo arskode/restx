@@ -39,26 +39,3 @@ struct RequestButtonsView: View {
         .help("Send Request")
     }
 }
-#Preview {
-    let request = HTTPRequest(
-        name: "Format Me",
-        method: .POST,
-        url: URL(string: "https://api.example.com/format")!,
-        headers: [HTTPHeader(key: "Content-Type", value: "application/json")],
-        body: "{\"hello\":\"world\"}",
-        bodyType: .json
-    )
-    let service: Service = {
-        let service = Service()
-        service.requestFolders = [RequestFolder(name: "Preview", requests: [request])]
-        return service
-    }()
-    
-    RequestButtonsView(
-        request: request,
-        bodyText: .constant(request.body),
-        service: service,
-        folderID: service.requestFolders[0].id
-    )
-}
-

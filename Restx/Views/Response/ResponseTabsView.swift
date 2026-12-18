@@ -25,7 +25,3 @@ struct ResponseTabsView: View {
         }
     }
 }
-#Preview {
-    ResponseTabsView(selectedResponseTab: .constant(.body))
-}
-

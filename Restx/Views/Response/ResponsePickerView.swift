@@ -14,7 +14,3 @@ struct ResponsePickerView: View {
         .font(.subheadline)
     }
 }
-#Preview {
-    ResponsePickerView(responseFormat: .constant(.pretty))
-}
-

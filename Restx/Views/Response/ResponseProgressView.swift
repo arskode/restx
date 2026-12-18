@@ -32,18 +32,3 @@ struct ResponseProgressView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 }
-#Preview {
-    let request = HTTPRequest(
-        name: "Fetching Data",
-        method: .GET,
-        url: URL(string: "https://api.example.com/status")!
-    )
-    let service: Service = {
-        let service = Service()
-        service.requestFolders = [RequestFolder(name: "Preview", requests: [request])]
-        return service
-    }()
-    
-    ResponseProgressView(folderID: service.requestFolders[0].id, request: request, service: service)
-}
-

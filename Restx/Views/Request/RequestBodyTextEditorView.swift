@@ -28,32 +28,3 @@ struct RequestBodyTextEditorView: View {
             }
     }
 }
-#Preview {
-    let request = HTTPRequest(
-        name: "Create User",
-        method: .POST,
-        url: URL(string: "https://api.example.com/users")!,
-        headers: [HTTPHeader(key: "Content-Type", value: "application/json")],
-        body: """
-        {
-          "name": "Taylor",
-          "role": "editor"
-        }
-        """,
-        bodyType: .json
-    )
-    let service: Service = {
-        let service = Service()
-        service.requestFolders = [RequestFolder(name: "Preview", requests: [request])]
-        return service
-    }()
-    
-    RequestBodyTextEditorView(
-        request: request,
-        bodyText: .constant(request.body),
-        folderID: service.requestFolders[0].id,
-        service: service
-    )
-    .environmentObject(Config())
-}
-

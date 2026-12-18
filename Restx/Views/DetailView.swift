@@ -73,24 +73,3 @@ struct DetailView: View {
         }
     }
 }
-
-
-#Preview {
-    let requests = [
-        HTTPRequest(name: "Wow", method: .GET, url: URL(string: "https://example.com")!),
-        HTTPRequest(name: "Dude", method: .GET, url: URL(string: "https://example.com")!),
-    ]
-    let service: Service = {
-            let service = Service()
-            service.requestFolders = [
-                RequestFolder(name: "Wow", requests: requests),
-                RequestFolder(name: "Dude", requests: requests),
-            ]
-            return service
-        }()
-    
-    DetailView(service: service, sidebarSelection:
-            .constant(SidebarSelection(folderID: service.requestFolders[0].id, requestID: requests[0].id))
-    )
-}
-

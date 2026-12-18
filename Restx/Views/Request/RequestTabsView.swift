@@ -22,7 +22,3 @@ struct RequestTabsView: View {
         }
     }
 }
-#Preview {
-    RequestTabsView(selectedRequestTab: .constant(.body))
-}
-

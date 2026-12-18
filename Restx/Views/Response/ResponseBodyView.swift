@@ -65,27 +65,3 @@ struct ResponseBodyView: View {
         .cornerRadius(8)
     }
 }
-#Preview {
-    let bodyData = Data("""
-    {
-      "status": "ok",
-      "items": [1, 2, 3]
-    }
-    """.utf8)
-    let response = HTTPResponse(
-        statusCode: 200,
-        headers: [HTTPHeader(key: "Content-Type", value: "application/json")],
-        body: bodyData,
-        responseTime: 201,
-        size: bodyData.count,
-        error: nil
-    )
-    
-    ResponseBodyView(
-        response: response,
-        selectedResponseTab: .constant(.body),
-        responseFormat: .constant(.pretty)
-    )
-    .environmentObject(Config())
-}
-

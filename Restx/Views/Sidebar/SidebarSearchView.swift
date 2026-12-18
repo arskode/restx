@@ -40,10 +40,3 @@ struct SidebarSearchView: View {
         .padding(.top, 2)
     }
 }
-
-#Preview {
-    let service: Service = Service()
-    
-    SidebarSearchView(service:service, searchText: .constant(""), sidebarSelection: .constant(nil))
-}
-

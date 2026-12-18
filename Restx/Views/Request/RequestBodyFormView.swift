@@ -162,29 +162,3 @@ struct FilePickerView: View {
         }
     }
 }
-
-#Preview {
-    let formData = [
-        FormDataField(key: "name", value: "Restx"),
-        FormDataField(key: "tags", value: "swift,preview"),
-        FormDataField(key: "file", value: "/tmp/demo.png", isFile: true, isEnabled: false)
-    ]
-    let request = HTTPRequest(
-        name: "Upload Asset",
-        method: .POST,
-        url: URL(string: "https://api.example.com/upload")!,
-        headers: [HTTPHeader(key: "Content-Type", value: "multipart/form-data")],
-        bodyType: .multiPart,
-        formData: formData
-    )
-    let service: Service = {
-        let service = Service()
-        service.requestFolders = [RequestFolder(name: "Uploads", requests: [request])]
-        return service
-    }()
-    
-    RequestBodyFormView(service: service, folderID: service.requestFolders[0].id, request: request)
-}
-
-
-

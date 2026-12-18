@@ -38,27 +38,3 @@ struct RequestView: View {
         }
     }
 }
-#Preview {
-    let request = HTTPRequest(
-        name: "Create Note",
-        method: .POST,
-        url: URL(string: "https://api.example.com/notes")!,
-        headers: [HTTPHeader(key: "Content-Type", value: "application/json")],
-        body: """
-        {
-          "title": "Preview",
-          "body": "Hello from Restx"
-        }
-        """,
-        bodyType: .json
-    )
-    let service: Service = {
-        let service = Service()
-        service.requestFolders = [RequestFolder(name: "Preview", requests: [request])]
-        return service
-    }()
-    
-    RequestView(request: request, folderID: service.requestFolders[0].id, service: service)
-        .environmentObject(Config())
-}
-
