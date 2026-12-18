@@ -31,6 +31,9 @@ class Service {
     private static let urlFormAllowedCharacters = CharacterSet(
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     )
+    /// Responses are downloaded to a temp file; at most this many bytes are
+    /// kept in memory / shown, the rest is reported via `isTruncated`.
+    private static let maxStoredResponseBytes = 10 * 1024 * 1024
 
     private let collectionsFileURL: URL = {
         let fileManager = FileManager.default
@@ -280,6 +283,7 @@ class Service {
                             }
                         }
                         
+                        var uploadFileURL: URL?
                         switch req.bodyType {
                         case .json:
                             if !req.body.isEmpty && req.method != .GET {
@@ -305,13 +309,25 @@ class Service {
                             if !validFormFields.isEmpty && req.method != .GET {
                                 let boundary = "----Boundary\(UUID())"
                                 request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-                                
-                                var body = Data()
-                                for field in validFormFields {
-                                    body.append("--\(boundary)\r\n".data(using: .utf8)!)
-                                    
-                                    if field.isFile {
-                                        do {
+
+                                // Stream the body into a temp file (and upload it
+                                // from there) so large attachments never sit in RAM.
+                                let tempURL = FileManager.default.temporaryDirectory
+                                    .appendingPathComponent("restx-upload-\(UUID().uuidString)")
+                                do {
+                                    guard FileManager.default.createFile(atPath: tempURL.path, contents: nil) else {
+                                        throw URLError(.cannotCreateFile)
+                                    }
+                                    let out = try FileHandle(forWritingTo: tempURL)
+                                    defer { try? out.close() }
+                                    func write(_ string: String) throws {
+                                        try out.write(contentsOf: Data(string.utf8))
+                                    }
+
+                                    for field in validFormFields {
+                                        try write("--\(boundary)\r\n")
+
+                                        if field.isFile {
                                             let fileURL = URL(fileURLWithPath: field.value)
                                             let isAccessing = fileURL.startAccessingSecurityScopedResource()
                                             defer {
@@ -319,32 +335,60 @@ class Service {
                                                     fileURL.stopAccessingSecurityScopedResource()
                                                 }
                                             }
-                                            
-                                            let fileData = try Data(contentsOf: fileURL)
-                                            let fileName = fileURL.lastPathComponent
-                                            let mimeType = getMimeType(for: fileURL)
-                                            
-                                            body.append("Content-Disposition: form-data; name=\"\(Self.multipartEscaped(field.key))\"; filename=\"\(Self.multipartEscaped(fileName))\"\r\n".data(using: .utf8)!)
-                                            body.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
-                                            body.append(fileData)
-                                            body.append("\r\n".data(using: .utf8)!)
-                                        } catch {
-                                            throw error
+
+                                            try write("Content-Disposition: form-data; name=\"\(Self.multipartEscaped(field.key))\"; filename=\"\(Self.multipartEscaped(fileURL.lastPathComponent))\"\r\n")
+                                            try write("Content-Type: \(getMimeType(for: fileURL))\r\n\r\n")
+
+                                            let source = try FileHandle(forReadingFrom: fileURL)
+                                            defer { try? source.close() }
+                                            while let chunk = try source.read(upToCount: 65_536), !chunk.isEmpty {
+                                                try out.write(contentsOf: chunk)
+                                            }
+                                            try write("\r\n")
+                                        } else {
+                                            try write("Content-Disposition: form-data; name=\"\(Self.multipartEscaped(field.key))\"\r\n\r\n")
+                                            try write("\(field.value)\r\n")
                                         }
-                                    } else {
-                                        body.append("Content-Disposition: form-data; name=\"\(Self.multipartEscaped(field.key))\"\r\n\r\n".data(using: .utf8)!)
-                                        body.append("\(field.value)\r\n".data(using: .utf8)!)
                                     }
+                                    try write("--\(boundary)--\r\n")
+                                    uploadFileURL = tempURL
+                                } catch {
+                                    try? FileManager.default.removeItem(at: tempURL)
+                                    throw error
                                 }
-                                body.append("--\(boundary)--\r\n".data(using: .utf8)!)
-                                request.httpBody = body
                             }
                         }
                         
                         let startTime = CFAbsoluteTimeGetCurrent()
-                        let (data, response) = try await URLSession.shared.data(for: request)
+                        // Download to a temp file instead of RAM (`data(for:)`
+                        // buffers everything); keep at most the stored-byte cap.
+                        // Multipart uploads stream from their temp file via
+                        // `upload(for:fromFile:)`; their (usually small) response
+                        // Data is truncated to the cap afterwards.
+                        let response: URLResponse
+                        let storedData: Data
+                        let totalSize: Int
+                        if let uploadFileURL {
+                            defer { try? FileManager.default.removeItem(at: uploadFileURL) }
+                            let (data, urlResponse) = try await URLSession.shared.upload(for: request, fromFile: uploadFileURL)
+                            response = urlResponse
+                            totalSize = data.count
+                            storedData = data.prefix(Self.maxStoredResponseBytes)
+                        } else {
+                            let (downloadedURL, urlResponse) = try await URLSession.shared.download(for: request)
+                            defer { try? FileManager.default.removeItem(at: downloadedURL) }
+                            response = urlResponse
+                            totalSize = (try? downloadedURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                            if totalSize > Self.maxStoredResponseBytes {
+                                let handle = try FileHandle(forReadingFrom: downloadedURL)
+                                defer { try? handle.close() }
+                                storedData = try handle.read(upToCount: Self.maxStoredResponseBytes) ?? Data()
+                            } else {
+                                storedData = try Data(contentsOf: downloadedURL)
+                            }
+                        }
                         let responseTime = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
-                        
+
                         let httpResponse = response as? HTTPURLResponse
                         guard let httpResponse else {
                             throw URLError(.badServerResponse)
@@ -352,16 +396,17 @@ class Service {
                         let responseHeaders = httpResponse.allHeaderFields.compactMap { (key, value) -> HTTPHeader? in guard let k = key as? String, let v = value as? String else { return nil }
                             return HTTPHeader(key: k, value: v)
                         }
-                        
+
                         guard !Task.isCancelled else { return }
                         apply(
                             HTTPResponse(
                                 statusCode: httpResponse.statusCode,
                                 headers: responseHeaders,
-                                body: data,
+                                body: storedData,
                                 responseTime: responseTime,
-                                size: data.count,
-                                error: nil
+                                size: totalSize,
+                                error: nil,
+                                isTruncated: totalSize > Self.maxStoredResponseBytes
                             ),
                             folderID: folderID,
                             requestID: requestID,

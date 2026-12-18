@@ -92,8 +92,9 @@ struct HTTPResponse: Identifiable, Hashable {
     private final class TextCache {
         var raw: String?
         var pretty: String?
+        var binary: Bool?
     }
-    
+
     let id: UUID = UUID()
     let statusCode: Int
     let headers: [HTTPHeader]
@@ -101,7 +102,20 @@ struct HTTPResponse: Identifiable, Hashable {
     let responseTime: TimeInterval
     let size: Int
     let error: String?
-    
+    /// True when the response exceeded the stored-body cap and `body` holds
+    /// only its first part (see `Service` download handling).
+    let isTruncated: Bool
+
+    init(statusCode: Int, headers: [HTTPHeader], body: Data, responseTime: TimeInterval, size: Int, error: String?, isTruncated: Bool = false) {
+        self.statusCode = statusCode
+        self.headers = headers
+        self.body = body
+        self.responseTime = responseTime
+        self.size = size
+        self.error = error
+        self.isTruncated = isTruncated
+    }
+
     private let textCache = TextCache()
     
     func isJSON() -> Bool {
@@ -117,7 +131,7 @@ struct HTTPResponse: Identifiable, Hashable {
                 return pretty
             }
             let pretty: String
-            if isJSON(), let formatted = Self.prettyPrinted(rawText) {
+            if isJSON(), let formatted = Self.prettyPrinted(body) {
                 pretty = formatted
             } else {
                 pretty = rawText
@@ -138,8 +152,7 @@ struct HTTPResponse: Identifiable, Hashable {
         return raw
     }
     
-    private static func prettyPrinted(_ text: String) -> String? {
-        guard let data = text.data(using: .utf8) else { return nil }
+    private static func prettyPrinted(_ data: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
             return nil
         }
@@ -152,6 +165,26 @@ struct HTTPResponse: Identifiable, Hashable {
         return String(data: prettyData, encoding: .utf8)
     }
     
+    /// Whether the body should be shown as text at all: invalid UTF-8, NUL
+    /// bytes, or stray control characters mean it's binary data.
+    func isBinaryBody() -> Bool {
+        if let binary = textCache.binary {
+            return binary
+        }
+        let binary: Bool
+        if body.isEmpty {
+            binary = false
+        } else if body.contains(0) || String(data: body, encoding: .utf8) == nil {
+            binary = true
+        } else {
+            binary = rawText.unicodeScalars.contains {
+                CharacterSet.controlCharacters.contains($0) && $0 != "\t" && $0 != "\n" && $0 != "\r"
+            }
+        }
+        textCache.binary = binary
+        return binary
+    }
+
     static func == (lhs: HTTPResponse, rhs: HTTPResponse) -> Bool {
         lhs.id == rhs.id
             && lhs.statusCode == rhs.statusCode
@@ -160,6 +193,7 @@ struct HTTPResponse: Identifiable, Hashable {
             && lhs.responseTime == rhs.responseTime
             && lhs.size == rhs.size
             && lhs.error == rhs.error
+            && lhs.isTruncated == rhs.isTruncated
     }
     
     func hash(into hasher: inout Hasher) {
