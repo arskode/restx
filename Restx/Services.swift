@@ -10,20 +10,24 @@ class Service: ObservableObject {
     @Published var requestFolders: [RequestFolder] = []
     private let fileManager = FileManager.default
     private var saveTask: Task<Void, Never>?
-    
-    private var collectionsFileURL: URL {
+    /// Serializes encodes/writes so a newer snapshot can never be overwritten
+    /// by an older one still in flight.
+    private let saveQueue = DispatchQueue(label: "com.arskode.restx.collections-save", qos: .utility)
+
+    private let collectionsFileURL: URL = {
+        let fileManager = FileManager.default
         let documents = fileManager.urls(
             for: .documentDirectory,
             in: .userDomainMask
-        ).first!
+        ).first ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Documents")
         let appFolder = documents.appendingPathComponent("restx")
         try? fileManager.createDirectory(
             at: appFolder,
             withIntermediateDirectories: true
         )
-        
+
         return appFolder.appendingPathComponent("collections.json")
-    }
+    }()
     
     init() {
         load()
@@ -469,23 +473,25 @@ class Service: ObservableObject {
     
     private func scheduleSave() {
         saveTask?.cancel()
-        saveTask = Task {
+        // Snapshot on the caller's (main) executor; value semantics/CoW keep it
+        // stable while the mutation methods keep editing the live copy.
+        let snapshot = requestFolders
+        let url = collectionsFileURL
+        let queue = saveQueue
+        saveTask = Task.detached(priority: .utility) {
             try? await Task.sleep(for: .milliseconds(500))
-            if !Task.isCancelled {
-                save()
+            guard !Task.isCancelled else { return }
+            queue.async {
+                do {
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes, .sortedKeys]
+                    let data = try encoder.encode(snapshot)
+                    try data.write(to: url, options: .atomic)
+                    logger.debug("Saved collections to: \(url.path)")
+                } catch {
+                    logger.error("Failed to save collections: \(error)")
+                }
             }
-        }
-    }
-    
-    private func save() {
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes, .sortedKeys,]
-            let data = try encoder.encode(requestFolders)
-            try data.write(to: collectionsFileURL, options: .atomic)
-            logger.debug("Saved collections to: \(self.collectionsFileURL.path)")
-        } catch {
-            logger.error("Failed to save collections: \(error)")
         }
     }
     

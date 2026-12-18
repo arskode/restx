@@ -23,6 +23,8 @@ class Config: ObservableObject, Codable {
     }()
     
     private var saveTask: Task<Void, Never>?
+    /// Serializes writes so detached saves cannot land out of order.
+    private let saveQueue = DispatchQueue(label: "com.arskode.restx.config-save", qos: .utility)
     
     @Published var editorFontFamily: String {
         didSet { scheduleSave() }
@@ -85,11 +87,13 @@ class Config: ObservableObject, Codable {
             return
         }
         
-        Task.detached(priority: .utility) {
+        let url = Self.configFileURL
+        let queue = saveQueue
+        queue.async {
             do {
-                try await data.write(to: Self.configFileURL, options: .atomic)
+                try data.write(to: url, options: .atomic)
             } catch {
-                await logger.error("Failed to write config: \(error)")
+                logger.error("Failed to write config: \(error)")
             }
         }
     }
