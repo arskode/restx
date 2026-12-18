@@ -15,7 +15,7 @@ struct FormDataField: Identifiable, Equatable, Hashable, Codable {
     var value: String
     var isFile: Bool
     var isEnabled: Bool
-    
+
     init(key: String, value: String, isFile: Bool = false, isEnabled: Bool = true) {
         self.id = UUID()
         self.key = key
@@ -23,11 +23,13 @@ struct FormDataField: Identifiable, Equatable, Hashable, Codable {
         self.isFile = isFile
         self.isEnabled = isEnabled
     }
-    
+
+    // Custom decoder (not synthesized) so files written before `isEnabled`
+    // existed still load, defaulting to true.
     enum CodingKeys: String, CodingKey {
         case id, key, value, isFile, isEnabled
     }
-    
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -60,18 +62,20 @@ struct HTTPHeader: Identifiable, Equatable, Hashable, Codable {
     var key: String
     var value: String
     var isEnabled: Bool
-    
+
     init(key: String, value: String, isEnabled: Bool = true) {
         self.id = UUID()
         self.key = key
         self.value = value
         self.isEnabled = isEnabled
     }
-    
+
+    // Custom decoder (not synthesized) so files written before `isEnabled`
+    // existed still load, defaulting to true.
     enum CodingKeys: String, CodingKey {
         case id, key, value, isEnabled
     }
-    
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -173,7 +177,6 @@ struct HTTPRequest: Identifiable, Hashable, Codable {
     var response: HTTPResponse?
     var bodyType: RequestType
     var formData: [FormDataField]
-    var task: Task<Void, Never>?
     
     init(name: String, method: HTTPMethod, url: String, headers: [HTTPHeader] = [], body: String = "", bodyType: RequestType = .json, formData: [FormDataField] = []) {
         self.id = UUID()

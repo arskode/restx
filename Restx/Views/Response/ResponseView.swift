@@ -9,7 +9,7 @@ struct ResponseView: View {
     
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if request.task != nil {
+            if service.isRequestRunning(request.id) {
                 ResponseProgressView(folderID: folderID, request: request, service: service)
             } else if let response = request.response {
                 VStack(alignment: .leading, spacing: 16) {

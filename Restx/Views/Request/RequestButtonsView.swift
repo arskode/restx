@@ -33,8 +33,8 @@ struct RequestButtonsView: View {
                     .imageScale(.large)
             }
         )
-        .disabled(request.task != nil)
-        .opacity(request.task != nil ? 0.5 : 1)
+        .disabled(service.isRequestRunning(request.id))
+        .opacity(service.isRequestRunning(request.id) ? 0.5 : 1)
         .buttonBorderShape(.capsule)
         .help("Send Request")
     }

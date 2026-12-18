@@ -2,6 +2,7 @@ import Foundation
 import os
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 let logger = Logger(subsystem: "com.arskode.restx", category: "application")
 
@@ -13,9 +14,18 @@ class Service: ObservableObject {
     /// Serializes encodes/writes so a newer snapshot can never be overwritten
     /// by an older one still in flight.
     private let saveQueue = DispatchQueue(label: "com.arskode.restx.collections-save", qos: .utility)
-    /// Token of the in-flight call per request, so a stale task finishing late
-    /// (cancelled/superseded) cannot overwrite a newer response.
-    private var activeCallTokens: [UUID: UUID] = [:]
+    /// In-flight calls keyed by request ID. The token lets `apply` reject a
+    /// stale task finishing late (cancelled/superseded) so it cannot overwrite
+    /// a newer response. Published so views can show progress / disable Send.
+    private struct RunningCall {
+        let token: UUID
+        let task: Task<Void, Never>
+    }
+    @Published private var runningCalls: [UUID: RunningCall] = [:]
+
+    func isRequestRunning(_ requestID: UUID) -> Bool {
+        runningCalls[requestID] != nil
+    }
     /// RFC 3986 unreserved characters; everything else in form fields is percent-encoded.
     private static let urlFormAllowedCharacters = CharacterSet(
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
@@ -39,7 +49,20 @@ class Service: ObservableObject {
     init() {
         load()
     }
-    
+
+    /// Finds a request by folder/request ID and applies `mutate` to it in
+    /// place. Saves only when the mutation reports a change.
+    @MainActor
+    private func updateRequest(folderID: UUID, requestID: UUID, _ mutate: (inout HTTPRequest) -> Bool) {
+        guard let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }),
+              let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) else {
+            return
+        }
+        if mutate(&requestFolders[folderIndex].requests[requestIndex]) {
+            scheduleSave()
+        }
+    }
+
     @MainActor
     func addRequestToFolder(folderID: UUID) -> UUID? {
         let request = HTTPRequest(
@@ -62,8 +85,8 @@ class Service: ObservableObject {
     func deleteRequest(folderID: UUID, requestID: UUID) -> Void {
         if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
             if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                requestFolders[folderIndex].requests[requestIndex].task?.cancel()
-                activeCallTokens.removeValue(forKey: requestID)
+                runningCalls[requestID]?.task.cancel()
+                runningCalls.removeValue(forKey: requestID)
                 requestFolders[folderIndex].requests.remove(at: requestIndex)
                 scheduleSave()
             }
@@ -92,11 +115,9 @@ class Service: ObservableObject {
     
     @MainActor
     func renameRequest(folderID: UUID, requestID: UUID, name: String) -> Void {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                requestFolders[folderIndex].requests[requestIndex].name = name
-                scheduleSave()
-            }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            request.name = name
+            return true
         }
     }
     
@@ -105,9 +126,9 @@ class Service: ObservableObject {
         requestFolders
             .first(where: { $0.id == folderID })?
             .requests
-            .forEach {
-                $0.task?.cancel()
-                activeCallTokens.removeValue(forKey: $0.id)
+            .forEach { request in
+                runningCalls[request.id]?.task.cancel()
+                runningCalls.removeValue(forKey: request.id)
             }
         requestFolders.removeAll(where: { $0.id == folderID })
         scheduleSave()
@@ -140,108 +161,90 @@ class Service: ObservableObject {
     
     @MainActor
     func setRequestMethod(folderID: UUID, requestID: UUID, method: HTTPMethod) -> Void {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                requestFolders[folderIndex].requests[requestIndex].method = method
-                scheduleSave()
-            }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            request.method = method
+            return true
         }
     }
     
     @MainActor
     func setRequestUrl(folderID: UUID, requestID: UUID, url: String) -> Void {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                requestFolders[folderIndex].requests[requestIndex].url = url
-                scheduleSave()
-            }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            request.url = url
+            return true
         }
     }
     
     @MainActor
     func setRequestBodyType(folderID: UUID, requestID: UUID, bodyType: RequestType) -> Void {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                requestFolders[folderIndex].requests[requestIndex].bodyType = bodyType
-                
-                var newHeader = HTTPHeader(key: "Content-Type", value: "")
-                switch bodyType {
-                case .json:
-                    newHeader.value = "application/json"
-                case .urlEncoded:
-                    newHeader.value = "application/x-www-form-urlencoded"
-                case .multiPart:
-                    newHeader.value = "multipart/form-data"
-                }
-                
-                if let headerIndex = requestFolders[folderIndex].requests[requestIndex].headers.firstIndex(where: { $0.key.lowercased() == "content-type"}) {
-                        requestFolders[folderIndex].requests[requestIndex].headers[headerIndex] = newHeader
-                } else {
-                    requestFolders[folderIndex].requests[requestIndex].headers.append(newHeader)
-                }
-                scheduleSave()
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            request.bodyType = bodyType
+
+            let contentType: String
+            switch bodyType {
+            case .json:
+                contentType = "application/json"
+            case .urlEncoded:
+                contentType = "application/x-www-form-urlencoded"
+            case .multiPart:
+                contentType = "multipart/form-data"
             }
+            let newHeader = HTTPHeader(key: "Content-Type", value: contentType)
+
+            if let headerIndex = request.headers.firstIndex(where: { $0.key.lowercased() == "content-type" }) {
+                request.headers[headerIndex] = newHeader
+            } else {
+                request.headers.append(newHeader)
+            }
+            return true
         }
     }
     
     @MainActor
     func setRequestHeader(folderID: UUID, requestID: UUID, headerID: UUID, key: String? = nil, value: String? = nil) -> Void {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                if let headerIndex = requestFolders[folderIndex].requests[requestIndex].headers.firstIndex(where: { $0.id == headerID} ) {
-                    if let key = key {
-                        requestFolders[folderIndex].requests[requestIndex].headers[headerIndex].key = key
-                    }
-                    if let value = value {
-                        requestFolders[folderIndex].requests[requestIndex].headers[headerIndex].value = value
-                    }
-                    scheduleSave()
-                }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            guard let headerIndex = request.headers.firstIndex(where: { $0.id == headerID }) else { return false }
+            if let key {
+                request.headers[headerIndex].key = key
             }
+            if let value {
+                request.headers[headerIndex].value = value
+            }
+            return true
         }
     }
     
     @MainActor
     func toggleRequestHeader(folderID: UUID, requestID: UUID, headerID: UUID, isEnabled: Bool) -> Void {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                if let headerIndex = requestFolders[folderIndex].requests[requestIndex].headers.firstIndex(where: { $0.id == headerID} ) {
-                    requestFolders[folderIndex].requests[requestIndex].headers[headerIndex].isEnabled = isEnabled
-                    scheduleSave()
-                }
-            }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            guard let headerIndex = request.headers.firstIndex(where: { $0.id == headerID }) else { return false }
+            request.headers[headerIndex].isEnabled = isEnabled
+            return true
         }
     }
     
     @MainActor
     func deleteRequestHeader(folderID: UUID, requestID: UUID, headerID: UUID) -> Void {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                if let headerIndex = requestFolders[folderIndex].requests[requestIndex].headers.firstIndex(where: { $0.id == headerID} ) {
-                    requestFolders[folderIndex].requests[requestIndex].headers.remove(at: headerIndex)
-                    scheduleSave()
-                }
-            }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            guard let headerIndex = request.headers.firstIndex(where: { $0.id == headerID }) else { return false }
+            request.headers.remove(at: headerIndex)
+            return true
         }
     }
     
     @MainActor
     func addRequestHeader(folderID: UUID, requestID: UUID) -> Void {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                requestFolders[folderIndex].requests[requestIndex].headers.append(HTTPHeader( key: "", value: ""))
-                scheduleSave()
-            }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            request.headers.append(HTTPHeader(key: "", value: ""))
+            return true
         }
     }
     
     @MainActor
     func setRequestBody(folderID: UUID, requestID: UUID, body: String) -> Void {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                requestFolders[folderIndex].requests[requestIndex].body = body
-                scheduleSave()
-            }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            request.body = body
+            return true
         }
     }
 
@@ -250,14 +253,13 @@ class Service: ObservableObject {
         if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
             if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
                 let req = requestFolders[folderIndex].requests[requestIndex]
-                requestFolders[folderIndex].requests[requestIndex].task?.cancel()
+                runningCalls[requestID]?.task.cancel()
+                runningCalls.removeValue(forKey: requestID)
                 let callToken = UUID()
-                activeCallTokens[requestID] = callToken
                 requestFolders[folderIndex].requests[requestIndex].response = nil
-                
+
                 let trimmedURL = req.url.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let url = URL(string: trimmedURL), url.scheme != nil else {
-                    activeCallTokens.removeValue(forKey: requestID)
                     requestFolders[folderIndex].requests[requestIndex].response = HTTPResponse(
                         statusCode: 0,
                         headers: [],
@@ -386,7 +388,7 @@ class Service: ObservableObject {
                         )
                     }
                 }
-                requestFolders[folderIndex].requests[requestIndex].task = task
+                runningCalls[requestID] = RunningCall(token: callToken, task: task)
             }
         }
     }
@@ -395,14 +397,13 @@ class Service: ObservableObject {
     /// an `await` can be stale if the user reordered or deleted rows meanwhile.
     @MainActor
     private func apply(_ response: HTTPResponse, folderID: UUID, requestID: UUID, token: UUID) {
-        guard activeCallTokens[requestID] == token else { return }
-        activeCallTokens.removeValue(forKey: requestID)
+        guard runningCalls[requestID]?.token == token else { return }
+        runningCalls.removeValue(forKey: requestID)
         guard let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }),
               let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) else {
             return
         }
         requestFolders[folderIndex].requests[requestIndex].response = response
-        requestFolders[folderIndex].requests[requestIndex].task = nil
     }
 
     /// Escapes a value for a quoted multipart header parameter: backslash and
@@ -420,9 +421,8 @@ class Service: ObservableObject {
     func cancelRequest(folderID: UUID, requestID: UUID) {
         if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
             if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                requestFolders[folderIndex].requests[requestIndex].task?.cancel()
-                activeCallTokens.removeValue(forKey: requestID)
-                requestFolders[folderIndex].requests[requestIndex].task = nil
+                runningCalls[requestID]?.task.cancel()
+                runningCalls.removeValue(forKey: requestID)
 
                 // to prevent showing the old response and `no response yet` message
                 requestFolders[folderIndex].requests[requestIndex].response = HTTPResponse(
@@ -439,57 +439,46 @@ class Service: ObservableObject {
     
     @MainActor
     func setFormData(folderID: UUID, requestID: UUID, formID: UUID, key: String? = nil, value: String? = nil, isFile: Bool? = nil) {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                if let formIndex = requestFolders[folderIndex].requests[requestIndex].formData.firstIndex(where: { $0.id == formID} ) {
-                        if let key = key {
-                            requestFolders[folderIndex].requests[requestIndex].formData[formIndex].key = key
-                        }
-                        if let value = value {
-                            requestFolders[folderIndex].requests[requestIndex].formData[formIndex].value = value
-                        }
-                        if let isFile = isFile {
-                            requestFolders[folderIndex].requests[requestIndex].formData[formIndex].isFile = isFile
-                        }
-                        scheduleSave()
-                }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            guard let formIndex = request.formData.firstIndex(where: { $0.id == formID }) else { return false }
+            if let key {
+                request.formData[formIndex].key = key
             }
+            if let value {
+                request.formData[formIndex].value = value
+            }
+            if let isFile {
+                request.formData[formIndex].isFile = isFile
+            }
+            return true
         }
     }
     
     @MainActor
     func toggleFormData(folderID: UUID, requestID: UUID, formID: UUID, isEnabled: Bool) {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                if let formIndex = requestFolders[folderIndex].requests[requestIndex].formData.firstIndex(where: { $0.id == formID} ) {
-                    requestFolders[folderIndex].requests[requestIndex].formData[formIndex].isEnabled = isEnabled
-                    scheduleSave()
-                }
-            }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            guard let formIndex = request.formData.firstIndex(where: { $0.id == formID }) else { return false }
+            request.formData[formIndex].isEnabled = isEnabled
+            return true
         }
     }
     
     
     @MainActor
     func deleteRequestFormDataItem(folderID: UUID, requestID: UUID, formID: UUID) {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                if let formIndex = requestFolders[folderIndex].requests[requestIndex].formData.firstIndex(where: { $0.id == formID} ) {
-                    requestFolders[folderIndex].requests[requestIndex].formData.remove(at: formIndex)
-                    scheduleSave()
-                }
-            }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            guard let formIndex = request.formData.firstIndex(where: { $0.id == formID }) else { return false }
+            request.formData.remove(at: formIndex)
+            return true
         }
     }
     
     
     @MainActor
     func addRequestFormData(folderID: UUID, requestID: UUID, isFile: Bool = false) -> Void {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                requestFolders[folderIndex].requests[requestIndex].formData.append(FormDataField( key: "", value: "", isFile: isFile))
-                scheduleSave()
-            }
+        updateRequest(folderID: folderID, requestID: requestID) { request in
+            request.formData.append(FormDataField(key: "", value: "", isFile: isFile))
+            return true
         }
     }
     
@@ -549,60 +538,6 @@ class Service: ObservableObject {
     }
     
     private func getMimeType(for url: URL) -> String {
-        let pathExtension = url.pathExtension.lowercased()
-        switch pathExtension {
-        case "jpg", "jpeg":
-            return "image/jpeg"
-        case "png":
-            return "image/png"
-        case "gif":
-            return "image/gif"
-        case "webp":
-            return "image/webp"
-        case "svg":
-            return "image/svg+xml"
-        case "pdf":
-            return "application/pdf"
-        case "txt":
-            return "text/plain"
-        case "json":
-            return "application/json"
-        case "xml":
-            return "application/xml"
-        case "html", "htm":
-            return "text/html"
-        case "css":
-            return "text/css"
-        case "js":
-            return "application/javascript"
-        case "zip":
-            return "application/zip"
-        case "tar":
-            return "application/x-tar"
-        case "gz":
-            return "application/gzip"
-        case "mp4":
-            return "video/mp4"
-        case "mov":
-            return "video/quicktime"
-        case "avi":
-            return "video/x-msvideo"
-        case "mp3":
-            return "audio/mpeg"
-        case "wav":
-            return "audio/wav"
-        case "csv":
-            return "text/csv"
-        case "doc":
-            return "application/msword"
-        case "docx":
-            return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        case "xls":
-            return "application/vnd.ms-excel"
-        case "xlsx":
-            return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        default:
-            return "application/octet-stream"
-        }
+        UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
     }
 }
