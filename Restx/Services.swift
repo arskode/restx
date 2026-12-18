@@ -13,6 +13,13 @@ class Service: ObservableObject {
     /// Serializes encodes/writes so a newer snapshot can never be overwritten
     /// by an older one still in flight.
     private let saveQueue = DispatchQueue(label: "com.arskode.restx.collections-save", qos: .utility)
+    /// Token of the in-flight call per request, so a stale task finishing late
+    /// (cancelled/superseded) cannot overwrite a newer response.
+    private var activeCallTokens: [UUID: UUID] = [:]
+    /// RFC 3986 unreserved characters; everything else in form fields is percent-encoded.
+    private static let urlFormAllowedCharacters = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
 
     private let collectionsFileURL: URL = {
         let fileManager = FileManager.default
@@ -56,6 +63,7 @@ class Service: ObservableObject {
         if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
             if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
                 requestFolders[folderIndex].requests[requestIndex].task?.cancel()
+                activeCallTokens.removeValue(forKey: requestID)
                 requestFolders[folderIndex].requests.remove(at: requestIndex)
                 scheduleSave()
             }
@@ -97,7 +105,10 @@ class Service: ObservableObject {
         requestFolders
             .first(where: { $0.id == folderID })?
             .requests
-            .forEach { $0.task?.cancel() }
+            .forEach {
+                $0.task?.cancel()
+                activeCallTokens.removeValue(forKey: $0.id)
+            }
         requestFolders.removeAll(where: { $0.id == folderID })
         scheduleSave()
     }
@@ -239,10 +250,14 @@ class Service: ObservableObject {
         if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
             if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
                 let req = requestFolders[folderIndex].requests[requestIndex]
+                requestFolders[folderIndex].requests[requestIndex].task?.cancel()
+                let callToken = UUID()
+                activeCallTokens[requestID] = callToken
                 requestFolders[folderIndex].requests[requestIndex].response = nil
                 
                 let trimmedURL = req.url.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let url = URL(string: trimmedURL), url.scheme != nil else {
+                    activeCallTokens.removeValue(forKey: requestID)
                     requestFolders[folderIndex].requests[requestIndex].response = HTTPResponse(
                         statusCode: 0,
                         headers: [],
@@ -274,7 +289,13 @@ class Service: ObservableObject {
                             if !req.formData.isEmpty && req.method != .GET {
                                 let urlEncodedString = req.formData
                                     .filter { !$0.key.isEmpty && !$0.isFile && $0.isEnabled }
-                                    .map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0.value)" }
+                                    .map { field in
+                                        let key = (field.key.addingPercentEncoding(withAllowedCharacters: Self.urlFormAllowedCharacters) ?? field.key)
+                                            .replacingOccurrences(of: "%20", with: "+")
+                                        let value = (field.value.addingPercentEncoding(withAllowedCharacters: Self.urlFormAllowedCharacters) ?? field.value)
+                                            .replacingOccurrences(of: "%20", with: "+")
+                                        return "\(key)=\(value)"
+                                    }
                                     .joined(separator: "&")
                                 request.httpBody = urlEncodedString.data(using: .utf8)!
                             }
@@ -303,7 +324,7 @@ class Service: ObservableObject {
                                             let fileName = fileURL.lastPathComponent
                                             let mimeType = getMimeType(for: fileURL)
                                             
-                                            body.append("Content-Disposition: form-data; name=\"\(field.key)\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
+                                            body.append("Content-Disposition: form-data; name=\"\(Self.multipartEscaped(field.key))\"; filename=\"\(Self.multipartEscaped(fileName))\"\r\n".data(using: .utf8)!)
                                             body.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
                                             body.append(fileData)
                                             body.append("\r\n".data(using: .utf8)!)
@@ -311,7 +332,7 @@ class Service: ObservableObject {
                                             throw error
                                         }
                                     } else {
-                                        body.append("Content-Disposition: form-data; name=\"\(field.key)\"\r\n\r\n".data(using: .utf8)!)
+                                        body.append("Content-Disposition: form-data; name=\"\(Self.multipartEscaped(field.key))\"\r\n\r\n".data(using: .utf8)!)
                                         body.append("\(field.value)\r\n".data(using: .utf8)!)
                                     }
                                 }
@@ -332,6 +353,7 @@ class Service: ObservableObject {
                             return HTTPHeader(key: k, value: v)
                         }
                         
+                        guard !Task.isCancelled else { return }
                         apply(
                             HTTPResponse(
                                 statusCode: httpResponse.statusCode,
@@ -342,7 +364,8 @@ class Service: ObservableObject {
                                 error: nil
                             ),
                             folderID: folderID,
-                            requestID: requestID
+                            requestID: requestID,
+                            token: callToken
                         )
                     } catch {
                         // `cancelRequest` already replaced the response; don't overwrite
@@ -358,7 +381,8 @@ class Service: ObservableObject {
                                 error: error.localizedDescription
                             ),
                             folderID: folderID,
-                            requestID: requestID
+                            requestID: requestID,
+                            token: callToken
                         )
                     }
                 }
@@ -370,7 +394,9 @@ class Service: ObservableObject {
     /// Applies a response by looking the request up again. Indices captured before
     /// an `await` can be stale if the user reordered or deleted rows meanwhile.
     @MainActor
-    private func apply(_ response: HTTPResponse, folderID: UUID, requestID: UUID) {
+    private func apply(_ response: HTTPResponse, folderID: UUID, requestID: UUID, token: UUID) {
+        guard activeCallTokens[requestID] == token else { return }
+        activeCallTokens.removeValue(forKey: requestID)
         guard let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }),
               let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) else {
             return
@@ -378,12 +404,24 @@ class Service: ObservableObject {
         requestFolders[folderIndex].requests[requestIndex].response = response
         requestFolders[folderIndex].requests[requestIndex].task = nil
     }
+
+    /// Escapes a value for a quoted multipart header parameter: backslash and
+    /// quote get backslash-escaped, CR/LF are percent-encoded so a field name
+    /// cannot inject extra headers.
+    private static func multipartEscaped(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "%0D")
+            .replacingOccurrences(of: "\n", with: "%0A")
+    }
     
     @MainActor
     func cancelRequest(folderID: UUID, requestID: UUID) {
         if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
             if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
                 requestFolders[folderIndex].requests[requestIndex].task?.cancel()
+                activeCallTokens.removeValue(forKey: requestID)
                 requestFolders[folderIndex].requests[requestIndex].task = nil
 
                 // to prevent showing the old response and `no response yet` message
