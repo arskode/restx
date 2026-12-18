@@ -3,7 +3,7 @@ import SwiftUI
 struct ResponseView: View {
     let request: HTTPRequest
     let folderID: UUID
-    @ObservedObject var service: Service
+    var service: Service
     @State var responseFormat: ResponseFormat = .pretty
     @State var selectedResponseTab: ResponseTab = .body
     

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct RequestPickerView: View {
-    @ObservedObject var service: Service
+    var service: Service
     let folderID: UUID
     let request: HTTPRequest
     

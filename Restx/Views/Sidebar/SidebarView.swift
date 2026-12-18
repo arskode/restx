@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SidebarView: View {
-    @ObservedObject var service: Service
+    var service: Service
     @Binding var navigationVisibility: NavigationSplitViewVisibility
     @State private var expandedFolders: Set<UUID> = []
     @State private var editingFolderID: UUID? = nil

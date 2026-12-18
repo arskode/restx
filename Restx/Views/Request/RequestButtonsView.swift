@@ -2,14 +2,13 @@ import SwiftUI
 
 struct RequestButtonsView: View {
     let request: HTTPRequest
-    @Binding var bodyText: String
-    @ObservedObject var service: Service
+    var service: Service
     let folderID: UUID
     
     var body: some View {
         if request.bodyType == .json {
             Button(action: {
-                bodyText = request.formatBody()
+                service.setRequestBody(folderID: folderID, requestID: request.id, body: request.formatBody())
             }) {
                 Image(systemName: "textformat")
                     .foregroundColor(.primary)

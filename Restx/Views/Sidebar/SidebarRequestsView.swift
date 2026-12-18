@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SidebarRequestsView: View {
-    @ObservedObject var service: Service
+    var service: Service
     let folderID: UUID
     let requests: [HTTPRequest]
     @State var editingRequestID: UUID? = nil

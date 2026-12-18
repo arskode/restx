@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SidebarSearchView: View {
-    @ObservedObject var service: Service
+    var service: Service
     @Binding var searchText: String
     @Binding var sidebarSelection: SidebarSelection?
     

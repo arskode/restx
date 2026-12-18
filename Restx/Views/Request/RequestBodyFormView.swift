@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 
 struct RequestBodyFormView: View {
-    @ObservedObject var service: Service
+    var service: Service
     let folderID: UUID
     let request: HTTPRequest
     
@@ -113,7 +113,7 @@ struct FilePickerView: View {
     let form: FormDataField
     let folderID: UUID
     let requestID: UUID
-    @ObservedObject var service: Service
+    var service: Service
     @State private var isShowingFilePicker = false
     @State private var displayFileName: String = ""
     

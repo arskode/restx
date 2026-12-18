@@ -3,7 +3,7 @@ import SwiftUI
 struct ResponseProgressView: View {
     let folderID: UUID
     let request: HTTPRequest
-    @ObservedObject var service: Service
+    var service: Service
     
     var body: some View {
         VStack(spacing: 16) {

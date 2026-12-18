@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @State private var navigationVisibility: NavigationSplitViewVisibility = .all
-    @StateObject var service: Service = Service()
+    @State private var service = Service()
     @State var sidebarSelection: SidebarSelection?
 
     var body: some View {

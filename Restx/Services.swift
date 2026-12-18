@@ -1,14 +1,15 @@
 import Foundation
 import os
-import Combine
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
 let logger = Logger(subsystem: "com.arskode.restx", category: "application")
 
 
-class Service: ObservableObject {
-    @Published var requestFolders: [RequestFolder] = []
+@Observable
+class Service {
+    var requestFolders: [RequestFolder] = []
     private let fileManager = FileManager.default
     private var saveTask: Task<Void, Never>?
     /// Serializes encodes/writes so a newer snapshot can never be overwritten
@@ -21,7 +22,7 @@ class Service: ObservableObject {
         let token: UUID
         let task: Task<Void, Never>
     }
-    @Published private var runningCalls: [UUID: RunningCall] = [:]
+    private var runningCalls: [UUID: RunningCall] = [:]
 
     func isRequestRunning(_ requestID: UUID) -> Bool {
         runningCalls[requestID] != nil
@@ -53,12 +54,11 @@ class Service: ObservableObject {
     /// Finds a request by folder/request ID and applies `mutate` to it in
     /// place. Saves only when the mutation reports a change.
     @MainActor
-    private func updateRequest(folderID: UUID, requestID: UUID, _ mutate: (inout HTTPRequest) -> Bool) {
-        guard let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }),
-              let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) else {
+    private func updateRequest(folderID: UUID, requestID: UUID, _ mutate: (HTTPRequest) -> Bool) {
+        guard let request = getRequest(folderID: folderID, requestID: requestID) else {
             return
         }
-        if mutate(&requestFolders[folderIndex].requests[requestIndex]) {
+        if mutate(request) {
             scheduleSave()
         }
     }
@@ -151,12 +151,10 @@ class Service: ObservableObject {
     }
     
     func getRequest(folderID: UUID, requestID: UUID) -> HTTPRequest? {
-        if let folderIndex = requestFolders.firstIndex(where: { $0.id == folderID }) {
-            if let requestIndex = requestFolders[folderIndex].requests.firstIndex(where: { $0.id == requestID }) {
-                return requestFolders[folderIndex].requests[requestIndex]
-            }
-        }
-        return nil
+        requestFolders
+            .first(where: { $0.id == folderID })?
+            .requests
+            .first(where: { $0.id == requestID })
     }
     
     @MainActor
@@ -500,9 +498,16 @@ class Service: ObservableObject {
     
     private func scheduleSave() {
         saveTask?.cancel()
-        // Snapshot on the caller's (main) executor; value semantics/CoW keep it
-        // stable while the mutation methods keep editing the live copy.
-        let snapshot = requestFolders
+        // Deep-copy on the caller's (main) executor: HTTPRequest is a class,
+        // so encoding the live instances from the save queue would race with
+        // ongoing edits. The copies share only CoW strings/arrays.
+        let snapshot = requestFolders.map { folder in
+            RequestFolder(
+                id: folder.id,
+                name: folder.name,
+                requests: folder.requests.map { $0.snapshotCopy() }
+            )
+        }
         let url = collectionsFileURL
         let queue = saveQueue
         saveTask = Task.detached(priority: .utility) {

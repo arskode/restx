@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Observation
 import os
 
 
@@ -166,7 +167,11 @@ struct HTTPResponse: Identifiable, Hashable {
     }
 }
 
-struct HTTPRequest: Identifiable, Hashable, Codable {
+/// Reference type so SwiftUI views can observe individual properties
+/// (e.g. only `body` while editing) instead of re-rendering on any change
+/// to the whole `[RequestFolder]` value in `Service`.
+@Observable
+final class HTTPRequest: Identifiable, Hashable, Codable {
     let id: UUID
     var name: String
     var method: HTTPMethod
@@ -177,9 +182,9 @@ struct HTTPRequest: Identifiable, Hashable, Codable {
     var response: HTTPResponse?
     var bodyType: RequestType
     var formData: [FormDataField]
-    
-    init(name: String, method: HTTPMethod, url: String, headers: [HTTPHeader] = [], body: String = "", bodyType: RequestType = .json, formData: [FormDataField] = []) {
-        self.id = UUID()
+
+    init(id: UUID = UUID(), name: String, method: HTTPMethod, url: String, headers: [HTTPHeader] = [], body: String = "", bodyType: RequestType = .json, formData: [FormDataField] = []) {
+        self.id = id
         self.name = name
         self.method = method
         self.url = url
@@ -188,12 +193,36 @@ struct HTTPRequest: Identifiable, Hashable, Codable {
         self.bodyType = bodyType
         self.formData = formData
     }
-    
-    init(name: String, method: HTTPMethod, url: URL, headers: [HTTPHeader] = [], body: String = "", bodyType: RequestType = .json, formData: [FormDataField] = []) {
+
+    convenience init(name: String, method: HTTPMethod, url: URL, headers: [HTTPHeader] = [], body: String = "", bodyType: RequestType = .json, formData: [FormDataField] = []) {
         self.init(
             name: name,
             method: method,
             url: url.absoluteString,
+            headers: headers,
+            body: body,
+            bodyType: bodyType,
+            formData: formData
+        )
+    }
+
+    static func == (lhs: HTTPRequest, rhs: HTTPRequest) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
+
+    /// Value copy detached from this instance, for encoding on a background
+    /// queue while the live instance keeps being edited. Response is not
+    /// persisted, so it is left nil.
+    func snapshotCopy() -> HTTPRequest {
+        HTTPRequest(
+            id: id,
+            name: name,
+            method: method,
+            url: url,
             headers: headers,
             body: body,
             bodyType: bodyType,
@@ -220,8 +249,35 @@ struct HTTPRequest: Identifiable, Hashable, Codable {
         return body
     }
     
+    // Manual Codable: @Observable's generated accessors block synthesis.
+    // `response` is intentionally not persisted.
     enum CodingKeys: String, CodingKey {
         case id, name, method, url, headers, body, bodyType, formData
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        method = try container.decode(HTTPMethod.self, forKey: .method)
+        url = try container.decode(String.self, forKey: .url)
+        headers = try container.decode([HTTPHeader].self, forKey: .headers)
+        body = try container.decode(String.self, forKey: .body)
+        bodyType = try container.decode(RequestType.self, forKey: .bodyType)
+        formData = try container.decode([FormDataField].self, forKey: .formData)
+        response = nil
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(method, forKey: .method)
+        try container.encode(url, forKey: .url)
+        try container.encode(headers, forKey: .headers)
+        try container.encode(body, forKey: .body)
+        try container.encode(bodyType, forKey: .bodyType)
+        try container.encode(formData, forKey: .formData)
     }
 }
 
@@ -229,9 +285,9 @@ struct RequestFolder: Identifiable, Hashable, Codable {
     let id: UUID
     var name: String
     var requests: [HTTPRequest]
-    
-    init(name: String, requests: [HTTPRequest] = []) {
-        self.id = UUID()
+
+    init(id: UUID = UUID(), name: String, requests: [HTTPRequest] = []) {
+        self.id = id
         self.name = name
         self.requests = requests
     }

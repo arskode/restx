@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct DetailView: View {
-    @ObservedObject var service: Service
+    var service: Service
     @Binding var sidebarSelection: SidebarSelection?
     
     var body: some View {

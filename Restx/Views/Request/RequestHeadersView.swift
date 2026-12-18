@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct RequestHeadersView: View {
-    @ObservedObject var service: Service
+    var service: Service
     let request: HTTPRequest
     let folderID: UUID
     
